@@ -1,0 +1,15 @@
+[Unit]
+Description=nexPLM backend (Spring Boot - porta 8080)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=plm
+# Variáveis DB_URL, DB_USER, DB_PASSWORD, S3_BUCKET, AWS_REGION, LAMBDA_VALIDATION_URL
+EnvironmentFile=/etc/plm.env
+ExecStart=/usr/bin/java -Xms128m -Xmx384m -jar /opt/plm/plm-backend.jar
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

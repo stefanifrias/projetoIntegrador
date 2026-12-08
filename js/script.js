@@ -1,25 +1,77 @@
 /* nexPLM - JavaScript único do projeto.
-   Autenticação e páginas internas compartilham este arquivo. */
+   Autenticação e páginas internas compartilham este arquivo.
+   Versão AWS: os dados não ficam mais no localStorage. Tudo é lido e gravado
+   pela API Java (Spring Boot) na EC2, que salva no Amazon RDS (MySQL).
+   Imagens e anexos ficam no Amazon S3 (servidos por /api/assets/...). */
+
+const API_BASE = '/api';
+
+/* Chamada à API REST. Lança um erro com a mensagem enviada pelo backend. */
+async function api(path, options = {}) {
+  const opts = { method: 'GET', ...options };
+  const isForm = typeof FormData !== 'undefined' && opts.body instanceof FormData;
+  if (opts.body !== undefined && !isForm && typeof opts.body !== 'string') opts.body = JSON.stringify(opts.body);
+  opts.headers = { ...(opts.body !== undefined && !isForm ? { 'Content-Type': 'application/json' } : {}), ...(options.headers || {}) };
+  // keepalive deixa a gravação terminar mesmo se o usuário trocar de página logo em seguida
+  if (opts.keepalive && (isForm || (opts.body || '').length > 60000)) delete opts.keepalive;
+  const res = await fetch(API_BASE + path, opts);
+  const text = await res.text();
+  let data = null;
+  try { data = text ? JSON.parse(text) : null; } catch (_) { data = text; }
+  if (!res.ok) {
+    const err = new Error((data && data.message) || `Erro ${res.status} ao acessar o servidor.`);
+    err.status = res.status;
+    throw err;
+  }
+  return data;
+}
+function newId() {
+  return (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+}
 
 document.addEventListener('DOMContentLoaded', async () => {
   if (!document.querySelector('#authScreen')) return;
   const $ = s => document.querySelector(s); const $$ = s => [...document.querySelectorAll(s)];
-  const usersKey='nexplm-workflow-users-v4', storageKey='nexplm-workflow-records-v4', currentUserKey='nexplm-workflow-session-v4';
-  let users=[]; try{users=JSON.parse(localStorage.getItem(usersKey)||'[]')}catch(_){}
-  let records={ideias:[],projetos:[],produtos:[],receitas:[],testes:[],compras:[],marketing:[],aprovacoes:[],liberacoes:[],usuarios:[],lixeira:[]};
-  try{records={...records,...JSON.parse(localStorage.getItem(storageKey)||'{}')}}catch(_){}
-  const today=()=>new Date().toISOString().slice(0,10);
-  async function hashPassword(password){if(window.crypto?.subtle){const bytes=new TextEncoder().encode(password);const hash=await crypto.subtle.digest('SHA-256',bytes);return [...new Uint8Array(hash)].map(b=>b.toString(16).padStart(2,'0')).join('');}return `demo-${password}`;}
-  function save(){localStorage.setItem(usersKey,JSON.stringify(users));localStorage.setItem(storageKey,JSON.stringify(records));}
-  async function ensureAdmin(){let a=users.find(u=>u.email==='admin@admin');if(!a){a={username:'admin',name:'Administrador',phone:'',email:'admin@admin',department:'Administrativo',profile:'ADM geral',passwordHash:await hashPassword('123admin'),createdAt:today()};users.push(a)}else{a.department='Administrativo';a.profile='ADM geral';if(!a.passwordHash)a.passwordHash=await hashPassword('123admin')}if(!records.usuarios.some(r=>r.email==='admin@admin'))records.usuarios.push({id:crypto.randomUUID?.()||String(Date.now()),code:'USR-001',username:'admin',name:'Administrador',phone:'',email:'admin@admin',department:'Administrativo',profile:'ADM geral',date:today(),createdByEmail:'admin@admin'});save();}
-  await ensureAdmin();
+  const currentUserKey='nexplm-workflow-session-v4';
   function msg(t,type='danger'){const e=$('#authMessage');e.textContent=t;e.className=`alert alert-${type} mt-3`}
   function clear(){const e=$('#authMessage');e.textContent='';e.className='alert d-none mt-3'}
   function mode(x){clear();const l=x==='login',r=x==='register';$('#loginForm').classList.toggle('d-none',!l);$('#registerForm').classList.toggle('d-none',!r);$('#forgotForm').classList.toggle('d-none',x!=='forgot');$('#loginTab').classList.toggle('active',l);$('#registerTab').classList.toggle('active',r)}
+  function busy(form,on){const b=form.querySelector('button[type="submit"]');if(b){b.disabled=on;}}
   $('#loginTab').onclick=()=>mode('login'); $('#registerTab').onclick=()=>mode('register'); $('#showForgot').onclick=()=>{mode('forgot');$('#forgotEmail').value=$('#loginEmail').value.trim();}; $$('[data-show-register]').forEach(b=>b.onclick=()=>mode('register')); $$('[data-show-login]').forEach(b=>b.onclick=()=>mode('login'));
-  $('#registerForm').addEventListener('submit',async e=>{e.preventDefault();clear();const username=$('#registerUsername').value.trim(),name=$('#registerName').value.trim(),phone=$('#registerPhone').value.trim(),email=$('#registerEmail').value.trim().toLowerCase(),department=$('#registerDepartment').value,profile=$('#registerProfile').value,password=$('#registerPassword').value;if(password.length<8)return msg('A senha precisa ter pelo menos 8 caracteres.');if(!['P&D','Produção','Compras','Marketing'].includes(department))return msg('Selecione um departamento válido.');if(!['Gerente','Colaborador'].includes(profile))return msg('Selecione o perfil.');if(['Compras','Marketing'].includes(department)&&profile!=='Gerente')return msg('Nos departamentos de Compras e Marketing, o perfil deve ser Gerente.');if(users.some(u=>u.email===email||u.username.toLowerCase()===username.toLowerCase()))return msg('Este e-mail ou nome de usuário já está cadastrado.');const user={username,name,phone,email,department,profile,passwordHash:await hashPassword(password),createdAt:today()};users.push(user);const nums=records.usuarios.map(r=>Number(String(r.code||'').split('-').at(-1))||0);records.usuarios.push({id:crypto.randomUUID?.()||String(Date.now()),code:`USR-${String(Math.max(0,...nums)+1).padStart(3,'0')}`,username,name,phone,email,department,profile,date:today(),createdByEmail:email});save();e.target.reset();mode('login');$('#loginEmail').value=email;msg('Conta criada. Entre com seu e-mail e senha.','success')});
-  $('#forgotForm').addEventListener('submit',async e=>{e.preventDefault();clear();const email=$('#forgotEmail').value.trim().toLowerCase(),password=$('#forgotPassword').value,user=users.find(u=>String(u.email||'').toLowerCase()===email);if(!user)return msg('Não encontramos uma conta com esse e-mail.');if(password.length<8)return msg('A senha precisa ter pelo menos 8 caracteres.');user.passwordHash=await hashPassword(password);save();e.target.reset();mode('login');$('#loginEmail').value=email;msg('Senha atualizada. Entre com sua nova senha.','success');});
-  $('#loginForm').addEventListener('submit',async e=>{e.preventDefault();clear();const email=$('#loginEmail').value.trim().toLowerCase(),password=$('#loginPassword').value,user=users.find(u=>u.email===email);if(!user||user.passwordHash!==await hashPassword(password))return msg('E-mail ou senha incorretos. Confira os dados ou crie uma conta.');sessionStorage.setItem(currentUserKey,JSON.stringify({username:user.username,name:user.name,phone:user.phone||'',email:user.email,department:user.department,profile:user.profile}));location.href='pages/ideias.html';});
+
+  // Criar conta -> POST /api/auth/registrar (o backend consulta a Lambda de validação antes de gravar no RDS)
+  $('#registerForm').addEventListener('submit',async e=>{
+    e.preventDefault();clear();
+    const body={username:$('#registerUsername').value.trim(),name:$('#registerName').value.trim(),phone:$('#registerPhone').value.trim(),email:$('#registerEmail').value.trim().toLowerCase(),department:$('#registerDepartment').value,profile:$('#registerProfile').value,password:$('#registerPassword').value};
+    busy(e.target,true);
+    try{
+      await api('/auth/registrar',{method:'POST',body});
+      e.target.reset();mode('login');$('#loginEmail').value=body.email;msg('Conta criada. Entre com seu e-mail e senha.','success');
+    }catch(err){msg(err.message);}finally{busy(e.target,false);}
+  });
+
+  // Esqueci minha senha -> POST /api/auth/redefinir-senha
+  $('#forgotForm').addEventListener('submit',async e=>{
+    e.preventDefault();clear();
+    const email=$('#forgotEmail').value.trim().toLowerCase(),password=$('#forgotPassword').value;
+    busy(e.target,true);
+    try{
+      await api('/auth/redefinir-senha',{method:'POST',body:{email,password}});
+      e.target.reset();mode('login');$('#loginEmail').value=email;msg('Senha atualizada. Entre com sua nova senha.','success');
+    }catch(err){msg(err.message);}finally{busy(e.target,false);}
+  });
+
+  // Login -> POST /api/auth/login (a senha é conferida no backend com BCrypt)
+  $('#loginForm').addEventListener('submit',async e=>{
+    e.preventDefault();clear();
+    const email=$('#loginEmail').value.trim().toLowerCase(),password=$('#loginPassword').value;
+    busy(e.target,true);
+    try{
+      const user=await api('/auth/login',{method:'POST',body:{email,password}});
+      sessionStorage.setItem(currentUserKey,JSON.stringify({id:user.id,username:user.username,name:user.name,phone:user.phone||'',email:user.email,department:user.department,profile:user.profile}));
+      location.href='pages/ideias.html';
+    }catch(err){msg(err.message);busy(e.target,false);}
+  });
 });
 
 /* nexPLM - protótipo de interface. Dados e permissões no navegador são apenas demonstração.
@@ -37,8 +89,6 @@ document.addEventListener('DOMContentLoaded', async () => {
     'Gerente':'Coordena o próprio departamento, revisa registros da equipe e aprova ou reprova itens dentro de sua competência.',
     'ADM geral':'Administra usuários e a liberação final. Pode visualizar todo o fluxo, mas não altera as etapas operacionais.'
   };
-  const storageKey = 'nexplm-workflow-records-v4';
-  const usersKey = 'nexplm-workflow-users-v4';
   const currentUserKey = 'nexplm-workflow-session-v4';
   let records = Object.fromEntries(modules.map(m => [m, []]));
   let users = [];
@@ -46,8 +96,22 @@ document.addEventListener('DOMContentLoaded', async () => {
   let editingRecordId = null;
   const activeStatusTab = {ideias:'pendente',projetos:'pendente',produtos:'pendente',receitas:'pendente',testes:'pendente'};
   let activeApprovalTab = 'ideias';
-  try { records = {...records, ...(JSON.parse(localStorage.getItem(storageKey) || '{}'))}; } catch(_) {}
-  try { users = JSON.parse(localStorage.getItem(usersKey) || '[]'); } catch(_) {}
+  // ---- Carrega usuários e registros do backend (RDS) ----
+  let recordSnapshot = {}, userSnapshot = {};
+  async function loadFromServer(){
+    const [userList, recordList] = await Promise.all([api('/usuarios'), api('/registros')]);
+    users = Array.isArray(userList) ? userList : [];
+    records = Object.fromEntries(modules.map(m => [m, []]));
+    (recordList || []).forEach(r => { if (records[r.modulo] && r.dados) records[r.modulo].push(r.dados); });
+    snapshotRecords(); snapshotUsers();
+  }
+  let serverOk = true;
+  try { await loadFromServer(); }
+  catch(err) {
+    serverOk = false;
+    console.error('Falha ao carregar dados do servidor:', err);
+    document.body.insertAdjacentHTML('afterbegin', `<div class="alert alert-danger m-3" role="alert">Não foi possível conectar ao servidor (${String(err.message).replace(/[<>&]/g,'')}). Verifique se o backend está no ar.</div>`);
+  }
   modules.forEach(m => { if (!Array.isArray(records[m])) records[m] = []; });
 
   // Reconcilia contas existentes com a tabela de usuários. Isso corrige cadastros
@@ -84,23 +148,69 @@ document.addEventListener('DOMContentLoaded', async () => {
         usersReconciled = true;
       }
     });
-    if (usersReconciled) localStorage.setItem(usersKey, JSON.stringify(users));
-    if (recordsReconciled) localStorage.setItem(storageKey, JSON.stringify(records));
-  }
-  // Migração desta versão: Liberação Final deve iniciar vazia. Registros futuros
-  // só são criados quando o ADM clicar em "Nova liberação" e salvar o formulário.
-  const releaseInitKey = 'nexplm-release-empty-init-v1';
-  if (!localStorage.getItem(releaseInitKey)) {
-    records.liberacoes = [];
-    localStorage.setItem(storageKey, JSON.stringify(records));
-    localStorage.setItem(releaseInitKey, '1');
+    if (usersReconciled) saveUsers();
+    if (recordsReconciled) saveRecords();
   }
   const recordModal = bootstrap.Modal.getOrCreateInstance($('#recordModal'));
   const toast = bootstrap.Toast.getOrCreateInstance($('#appToast'), {delay:2800});
 
   function notify(message){ $('#toastText').textContent = message; toast.show(); }
-  function saveRecords(){ localStorage.setItem(storageKey, JSON.stringify(records)); }
-  function saveUsers(){ localStorage.setItem(usersKey, JSON.stringify(users)); }
+  // ---- Sincronização com a API: compara com a última versão salva e envia
+  //      somente o que mudou (POST = inserir, PUT = atualizar, DELETE = excluir) ----
+  function recordJson(r){ return JSON.stringify(r,(k,v)=>k==='_module'?undefined:v); }
+  function snapshotRecords(){ recordSnapshot={}; modules.forEach(m=>(records[m]||[]).forEach(r=>{ if(r&&r.id) recordSnapshot[r.id]={module:m,json:recordJson(r)}; })); }
+  function userJson(u){ return JSON.stringify({username:u.username||'',name:u.name||'',phone:u.phone||'',email:u.email||'',department:u.department||'',profile:u.profile||''}); }
+  function snapshotUsers(){ userSnapshot={}; users.forEach(u=>{ if(u && u.id!=null) userSnapshot[u.id]=userJson(u); }); }
+  function runSync(tasks){
+    if(!tasks.length) return Promise.resolve(true);
+    return Promise.all(tasks.map(t=>t())).then(()=>true).catch(async err=>{
+      console.error('Erro ao salvar no servidor:', err);
+      notify(err.message || 'Não foi possível salvar no servidor.');
+      try { await loadFromServer(); renderAll(); } catch(_) {}
+      return false;
+    });
+  }
+  function saveRecords(){
+    const tasks=[], seen=new Set();
+    modules.forEach(m=>(records[m]||[]).forEach(r=>{
+      if(!r) return;
+      if(!r.id) r.id=newId();
+      seen.add(r.id);
+      const json=recordJson(r), prev=recordSnapshot[r.id];
+      if(!prev || prev.json!==json || prev.module!==m){
+        const body=JSON.stringify({id:r.id,modulo:m,dados:JSON.parse(json)});
+        const url=prev?`/registros/${encodeURIComponent(r.id)}`:'/registros';
+        tasks.push(()=>api(url,{method:prev?'PUT':'POST',body,keepalive:true}));
+        recordSnapshot[r.id]={module:m,json};
+      }
+    }));
+    Object.keys(recordSnapshot).forEach(id=>{
+      if(!seen.has(id)){ delete recordSnapshot[id]; tasks.push(()=>api(`/registros/${encodeURIComponent(id)}`,{method:'DELETE',keepalive:true})); }
+    });
+    return runSync(tasks);
+  }
+  function saveUsers(){
+    const tasks=[], seen=new Set();
+    users.forEach(u=>{
+      if(!u) return;
+      const body={username:u.username,name:u.name,phone:u.phone||'',email:u.email,department:u.department,profile:u.profile,password:u.password||undefined};
+      delete u.password;
+      if(u.id==null){
+        tasks.push(async()=>{ const saved=await api('/usuarios',{method:'POST',body}); u.id=saved.id; userSnapshot[u.id]=userJson(u); });
+        return;
+      }
+      seen.add(String(u.id));
+      const json=userJson(u);
+      if(userSnapshot[u.id]!==json || body.password){
+        userSnapshot[u.id]=json;
+        tasks.push(()=>api(`/usuarios/${u.id}`,{method:'PUT',body}));
+      }
+    });
+    Object.keys(userSnapshot).forEach(id=>{
+      if(!seen.has(String(id))){ delete userSnapshot[id]; tasks.push(()=>api(`/usuarios/${id}`,{method:'DELETE'})); }
+    });
+    return runSync(tasks);
+  }
   function safe(value){ return String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
   function today(){ return new Date().toISOString().slice(0,10); }
   function formatDate(value){ if(!value) return '—'; const d=new Date(`${value}T12:00:00`); return Number.isNaN(d.getTime())?value:new Intl.DateTimeFormat('pt-BR').format(d); }
@@ -160,10 +270,6 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
   }
   function canEditRecord(r){ if(isRejectedIdea(r)) return false; if(r?._module==='receitas' && (r.approvalStatus==='Reprovado' || r.status==='Recusado' || r.status==='Reprovado' || r.status==='Necessita ajustes')) return false; if(r?._module==='testes' && (r.approvalStatus==='Reprovado' || r.status==='Reprovado' || r.status==='Recusado')) return false; if(isAdmin()) return false; if(r.department!==currentUser?.department) return false; if(['Aprovado'].includes(r.approvalStatus)||r.status==='Aprovado') return false; if(specialistModules.includes(r._module||'') && r._module!=='testes') return false; if(isLocked(r)) return false; return r.createdByEmail===currentUser.email || isManager(); }
-  async function hashPassword(password){
-    if(window.crypto?.subtle){const bytes=new TextEncoder().encode(password);const hash=await crypto.subtle.digest('SHA-256',bytes);return [...new Uint8Array(hash)].map(b=>b.toString(16).padStart(2,'0')).join('');}
-    return `demo-${password}`;
-  }
   try { currentUser = JSON.parse(sessionStorage.getItem(currentUserKey) || 'null'); } catch(_) {}
   if(!currentUser){ window.location.replace('../index.html'); return; }
   $('#loggedUserName').textContent=currentUser.name;
@@ -351,8 +457,9 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
   async function saveRecordForm(e){
     e.preventDefault();const form=e.currentTarget,module=form.dataset.module,mode=form.dataset.mode,fd=new FormData(form),data=Object.fromEntries(fd.entries());Object.keys(data).forEach(k=>{if(typeof data[k]==='string')data[k]=data[k].trim();});
-    async function captureFile(key){const file=fd.get(key);if(file instanceof File && file.size){const url=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=reject;reader.readAsDataURL(file);});data[key+'Name']=file.name;data[key+'Data']=url;delete data[key];}else delete data[key];}
-    if(module==='receitas'){await captureFile('ingredientsFile');await captureFile('preparationFile');}
+    // Envia o anexo para o Amazon S3 (POST /api/arquivos) e guarda só o link no registro
+    async function captureFile(key){const file=fd.get(key);if(file instanceof File && file.size){const body=new FormData();body.append('arquivo',file);const up=await api('/arquivos',{method:'POST',body});data[key+'Name']=file.name;data[key+'Data']=up.url;data[key+'Key']=up.key;delete data[key];}else delete data[key];}
+    if(module==='receitas'){try{await captureFile('ingredientsFile');await captureFile('preparationFile');}catch(err){notify(`Erro ao enviar arquivo para o S3: ${err.message}`);return;}}
     if(module==='usuarios' && data.profile==='ADM geral') data.department='Administrativo';
     if(module==='usuarios' && data.profile!=='ADM geral' && data.department==='Administrativo'){notify('Selecione um departamento válido para este perfil.');return;}
     if(module==='usuarios' && ['Compras','Marketing'].includes(data.department) && data.profile!=='Gerente'){notify('Qualidade, Compras e Marketing possuem somente o perfil Gerente.');return;}
@@ -391,13 +498,12 @@ document.addEventListener('DOMContentLoaded', async () => {
       if(!record.newPassword||record.newPassword.length<8){notify('A senha precisa ter pelo menos 8 caracteres.');return;}
       if(record.profile==='ADM geral' && users.some(u=>u.profile==='ADM geral')){notify('Já existe um ADM geral cadastrado.');return;}
       try {
-        const passwordHash=await hashPassword(record.newPassword);
-        const account={username:record.username,name:record.name,phone:record.phone,email:record.email,department:record.department,profile:record.profile,passwordHash,createdAt:today()};
+        // Cria a conta no backend: a Lambda valida os dados e o RDS grava a conta.
+        const saved=await api('/usuarios',{method:'POST',body:{username:record.username,name:record.name,phone:record.phone,email:record.email,department:record.department,profile:record.profile,password:record.newPassword}});
         delete record.newPassword;
-        // Persiste os dois conjuntos antes de redesenhar a tabela.
-        users.push(account);
+        users.push(saved);
+        userSnapshot[saved.id]=userJson(saved);
         records.usuarios.push(record);
-        saveUsers();
         saveRecords();
         renderAll();
         recordModal.hide();
@@ -405,7 +511,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         notify('Usuário cadastrado e exibido na lista.');
       } catch(error) {
         console.error('Erro ao cadastrar usuário:', error);
-        notify('Não foi possível salvar o usuário. Confira o console do navegador e tente novamente.');
+        notify(error.message || 'Não foi possível salvar o usuário.');
       }
       return;
     }
@@ -643,9 +749,9 @@ document.addEventListener('DOMContentLoaded', async () => {
   // então a tabela de usuários só aparecia depois de alguma ação na tela.
   try{
     const user=users.find(u=>String(u.email||'').toLowerCase()===String(currentUser.email||'').toLowerCase());
-    if(!user){sessionStorage.removeItem(currentUserKey);window.location.replace('../index.html');return;}
+    if(!user && serverOk){sessionStorage.removeItem(currentUserKey);window.location.replace('../index.html');return;}
     // Mantém perfil/departamento da sessão sincronizados com a conta atual.
-    currentUser={...currentUser,username:user.username,name:user.name,phone:user.phone||'',email:user.email,department:user.department,profile:user.profile};
+    currentUser={...currentUser,id:user.id,username:user.username,name:user.name,phone:user.phone||'',email:user.email,department:user.department,profile:user.profile};
     sessionStorage.setItem(currentUserKey,JSON.stringify(currentUser));
     // A URL direta também abre a página solicitada, mas renderModule() substitui
     // a tabela por um aviso de acesso restrito e não renderiza nenhum registro.
@@ -665,11 +771,13 @@ document.addEventListener('DOMContentLoaded', async () => {
       if(!account){notify('Conta não encontrada. Faça login novamente.');return;}
       if(password&&password.length<8){notify('A nova senha precisa ter pelo menos 8 caracteres.');return;}
       Object.assign(account,{username,name,phone,email});
-      if(password)account.passwordHash=await hashPassword(password);
+      if(password)account.password=password;
       const userRecord=records.usuarios.find(r=>String(r.email||'').toLowerCase()===String(currentUser.email||'').toLowerCase());
       if(userRecord)Object.assign(userRecord,{username,name,phone,email});
       currentUser={...currentUser,username,name,phone,email};
-      sessionStorage.setItem(currentUserKey,JSON.stringify(currentUser));saveUsers();saveRecords();
+      const savedOk=await saveUsers();
+      if(!savedOk){currentUser=JSON.parse(sessionStorage.getItem(currentUserKey)||'null')||currentUser;return;}
+      sessionStorage.setItem(currentUserKey,JSON.stringify(currentUser));saveRecords();
       $('#profilePassword').value='';$('#loggedUserName').textContent=name;$('#loggedUserRole').textContent=`${currentUser.profile} · ${currentUser.department}`;$('#userAvatar').textContent=name.charAt(0).toUpperCase();$('#topAvatar').textContent=name.charAt(0).toUpperCase();$('#topUserEmail').textContent=email;
       notify('Dados do perfil atualizados com sucesso.');
     });
