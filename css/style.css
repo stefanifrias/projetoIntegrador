@@ -205,6 +205,7 @@ a:hover {
 ========================================================= */
 
 .auth-screen {
+    padding: 0; /* sem a borda do main */
     min-height: 100vh;
     display: grid;
     grid-template-columns: minmax(300px, 0.9fr) minmax(420px, 1.1fr);
