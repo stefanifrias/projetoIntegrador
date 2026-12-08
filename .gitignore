@@ -2,3 +2,4 @@ backend/target/
 *.class
 .idea/
 .vscode/
+__pycache__/
