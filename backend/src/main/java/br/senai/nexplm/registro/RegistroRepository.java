@@ -15,7 +15,7 @@ import java.util.Optional;
 @Repository
 public class RegistroRepository {
     private final JdbcTemplate jdbc;
-    private final ObjectMapper mapper;
+    private ObjectMapper mapper;
 
     public RegistroRepository(JdbcTemplate jdbc, ObjectMapper mapper) {
         this.jdbc = jdbc;
